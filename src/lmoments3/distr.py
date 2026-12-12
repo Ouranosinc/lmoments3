@@ -165,6 +165,19 @@ class GenlogisticGen(LmomDistrMixin, scipy.stats.rv_continuous):
     def _argcheck(self, k):
         return k == k
 
+    def _get_support(self, k):
+        # 1 - k*x > 0: the support ends at 1/k, below for k < 0, above for k > 0
+        # (Hosking's CDFGLO). Frozen distributions pass Python scalars, so convert
+        # k first: 1.0 / 0 raises for a scalar but gives inf for an array.
+        k = np.asarray(k, dtype=np.float64)
+        with np.errstate(divide="ignore", over="ignore"):
+            end = 1.0 / k
+        return np.where(k < 0, end, -np.inf), np.where(k > 0, end, np.inf)
+
+    def _entropy(self, k):
+        # X = (1 - exp(-k*Y)) / k with Y standard logistic, so the entropy is 2 for every k.
+        return 2.0
+
     def _cdf(self, x, k):
         u = np.where(k == 0, np.exp(-x), (1.0 - k * x) ** (1.0 / k))
         return 1.0 / (1.0 + u)

@@ -1,7 +1,8 @@
 import unittest
+import warnings
 
 import numpy as np
-from numpy.testing import assert_almost_equal
+from numpy.testing import assert_almost_equal, assert_array_equal
 
 import lmoments3 as lm
 from lmoments3 import distr, stats
@@ -89,6 +90,83 @@ class TestGlo(DistributionTestCase):
     correct_pdf = [0.14033225, 0.07760825, 0.04294245, 0.02463028]
     correct_lmom = [3.2363636, 1.1418182, 0.3127273, 0.2616792, 0.1439873]
     correct_nlogl = 21.6538832
+
+
+class TestGloSupport(unittest.TestCase):
+    """Outside the support (``1 - k*x <= 0``) the CDF is 0 or 1, as in Hosking's CDFGLO.
+
+    Most calls run with warnings as errors. The old code warned from the power in
+    ``_cdf`` and ``_pdf`` ("invalid value encountered in power" outside the support,
+    "divide by zero encountered in power" at the lower end for ``k < 0``) and
+    reported an unbounded support.
+    """
+
+    def test_cdf_below_support_of_fitted_distribution(self):
+        sample = np.array([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 9.0, 12.0, 20.0])
+        params = distr.glo.lmom_fit(sample)
+        end = params["loc"] + params["scale"] / params["k"]
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cdf = distr.glo(**params).cdf(end - 1)
+        self.assertEqual(cdf, 0.0)
+
+    def test_cdf_and_pdf_outside_support_for_both_signs(self):
+        # loc=1, scale=2: the support is (-4, inf) for k=-0.4 and (-inf, 6) for k=0.4.
+        kwds = dict(k=[-0.4, 0.4], loc=1, scale=2)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cdf = distr.glo.cdf([-5, 7], **kwds)
+            pdf = distr.glo.pdf([-5, 7], **kwds)
+        assert_array_equal(cdf, [0, 1])
+        assert_array_equal(pdf, [0, 0])
+
+    def test_cdf_at_the_end_of_the_support(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cdf = distr.glo.cdf([-4, 6], k=[-0.4, 0.4], loc=1, scale=2)
+        assert_array_equal(cdf, [0, 1])
+
+    def test_support(self):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            self.assertEqual(distr.glo.support(k=-0.5, loc=1, scale=2), (-3, np.inf))
+            self.assertEqual(distr.glo.support(k=0.5, loc=1, scale=2), (-np.inf, 5))
+            self.assertEqual(distr.glo.support(k=0, loc=1, scale=2), (-np.inf, np.inf))
+
+    def test_support_of_frozen_distribution_with_scalar_k_zero(self):
+        # A frozen distribution passes the shape to _get_support as a Python scalar.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            support = distr.glo(k=0).support()
+        self.assertEqual(support, (-np.inf, np.inf))
+
+    def test_support_end_is_computed_in_float64(self):
+        k = np.float32(0.4)
+        self.assertEqual(distr.glo.support(k=k)[1], 1 / float(k))
+
+    def test_support_of_subnormal_shape_does_not_warn(self):
+        # 1 / k overflows to inf, which is the right end for a shape this close to 0.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            support = distr.glo.support(k=1e-310)
+        self.assertEqual(support, (-np.inf, np.inf))
+
+    def test_nnlf_is_inf_outside_support(self):
+        self.assertEqual(distr.glo.nnlf([-5.0], k=-0.4, loc=1, scale=2), np.inf)
+
+    def test_entropy(self):
+        # Exactly 2 + log(scale) for every k, including shapes near 0 where
+        # integrating to the far end of the support (1/k) misses the mass.
+        k = [-0.4, -0.01, -0.005, 0, 0.005, 0.01, 0.4]
+        assert_almost_equal(distr.glo.entropy(k=k, scale=2), 2 + np.log(2))
+
+    def test_expect_integrates_over_the_support(self):
+        # The default limits are the support. A small scale must not lose mass, and a
+        # function defined only on the support (log, on (5, inf)) is not evaluated outside it.
+        assert_almost_equal(
+            distr.glo.expect(lambda x: 1.0, args=(0.4,), scale=1e-3), 1.0
+        )
+        self.assertTrue(np.isfinite(distr.glo(k=-0.4, loc=10, scale=2).expect(np.log)))
 
 
 class TestGno(DistributionTestCase):
